@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Search, ArrowRight, Sparkles, GraduationCap, ScanLine, Keyboard } from 'lucide-react';
+import { extractStudentId } from '../utils/qrUtils';
 import { Html5QrcodeScanner, Html5QrcodeScanType } from 'html5-qrcode';
 
 interface StudentSearchProps {
@@ -20,7 +21,7 @@ const StudentSearch: React.FC<StudentSearchProps> = ({ isEmbedded = false, onSea
         }
         setIsAnimating(true);
         setTimeout(() => {
-            window.location.href = `/?view=profile&id=${id.toUpperCase()}`;
+            window.location.href = `/?view=profile&id=${encodeURIComponent(id.toUpperCase())}`;
         }, 800);
     };
 
@@ -44,7 +45,7 @@ const StudentSearch: React.FC<StudentSearchProps> = ({ isEmbedded = false, onSea
                 );
                 scannerRef.current.render(
                     (decodedText: string) => {
-                        const id = decodedText.trim().replace(/.*[?&]id=/i, '').replace(/[^a-zA-Z0-9]/g, '');
+                        const id = extractStudentId(decodedText);
                         if (id) triggerSearch(id);
                     },
                     () => {}

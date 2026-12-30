@@ -4,6 +4,7 @@ import { ScanLine, FileText, CheckCircle, AlertCircle, Keyboard, Loader, HelpCir
 import AttendanceReport from './AttendanceReport';
 import { api } from '../services/gasApi';
 import { extractStudentId } from '../utils/qrUtils';
+import { toISODate } from '../utils/dateUtils';
 
 interface AttendanceScannerProps {
   userRole: string;
@@ -19,15 +20,16 @@ const AttendanceScanner: React.FC<AttendanceScannerProps> = ({ userRole }) => {
   const [manualId, setManualId] = useState('');
   const [showHelp, setShowHelp] = useState(false);
   const [exportDates, setExportDates] = useState({
-    start: new Date().toISOString().split('T')[0],
-    end: new Date().toISOString().split('T')[0]
+    start: toISODate(new Date()),
+    end: toISODate(new Date())
   });
 
   // ⚡ TỐI ƯU: Load bản đồ học sinh để hiện tên tức thì
-  const [studentMap, setStudentMap] = useState<Map<string, { name: string, className: string }>>(new Map());
-  const [isStudentsLoading, setIsStudentsLoading] = useState<boolean>(false);
+  const [studentMap, setStudentMap] = useState<Map<string, { id: string, name: string, className: string }>>(new Map());
+  const [isStudentsLoading, setIsStudentsLoading] = useState<boolean>(true);
 
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
+  const startTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const manualInputRef = useRef<HTMLInputElement>(null);
   const processingIdsRef = useRef<Set<string>>(new Set()); // ⚡ Debounce Ref
 
@@ -55,12 +57,9 @@ const AttendanceScanner: React.FC<AttendanceScannerProps> = ({ userRole }) => {
   // Focus manual input when switching to manual mode
   useEffect(() => {
     if (manualMode) {
-      stopScanner();
       setTimeout(() => manualInputRef.current?.focus(), 100);
-    } else if (activeSubTab === 'scan' && !isStudentsLoading) {
-      startScanner();
     }
-  }, [manualMode, isStudentsLoading]);
+  }, [manualMode]);
 
   const startScanner = () => {
     if (scannerRef.current) return; // Already running
@@ -91,7 +90,7 @@ const AttendanceScanner: React.FC<AttendanceScannerProps> = ({ userRole }) => {
     const observer = new MutationObserver(translateUI);
     
     // Clear previous elements if re-mounting
-    setTimeout(() => {
+    startTimerRef.current = setTimeout(() => {
       try {
         const qrElement = document.getElementById("qr-reader");
         if (qrElement) {
@@ -103,7 +102,7 @@ const AttendanceScanner: React.FC<AttendanceScannerProps> = ({ userRole }) => {
           { fps: 10, qrbox: { width: 250, height: 250 }, supportedScanTypes: [Html5QrcodeScanType.SCAN_TYPE_CAMERA] },
                 /* verbose= */ false
         );
-        scannerRef.current.render(onScanSuccess, onScanFailure);
+        scannerRef.current.render((text) => onScanSuccessRef.current(text), onScanFailure);
         
         // Chạy ngay lần đầu
         setTimeout(translateUI, 100);
@@ -114,12 +113,9 @@ const AttendanceScanner: React.FC<AttendanceScannerProps> = ({ userRole }) => {
   };
 
   const stopScanner = () => {
+    clearTimeout(startTimerRef.current); // huỷ lượt khởi động còn đang chờ
     if (scannerRef.current) {
-      try {
-        scannerRef.current.clear();
-      } catch (e) {
-        console.error("Failed to clear scanner", e);
-      }
+      scannerRef.current.clear().catch(e => console.error("Failed to clear scanner", e));
       scannerRef.current = null;
     }
   };
@@ -145,13 +141,11 @@ const AttendanceScanner: React.FC<AttendanceScannerProps> = ({ userRole }) => {
 
           // ⚡ Load StudentMap nếu chưa có
           if (needsMap) {
-            const data = await api.getAllStudentsWithPermission();
+            const data = await api.getAttendanceRoster();
             const map = new Map();
             data.forEach((s: any) => {
-              const rawId = Array.isArray(s) ? String(s[0]).trim() : String(s.id).trim();
-              const info = Array.isArray(s)
-                ? { name: `${s[1] || ''} ${s[2] || ''} ${s[3] || ''}`.trim(), className: s[4] || '' }
-                : { name: `${s.tenThanh || ''} ${s.hoDem || ''} ${s.ten || ''}`.trim(), className: s.lop || '' };
+              const rawId = String(s[0]).trim();
+              const info = { id: rawId, name: `${s[1] || ''} ${s[2] || ''} ${s[3] || ''}`.trim(), className: s[4] || '' };
 
               if (rawId) {
                 map.set(rawId, info);
@@ -175,8 +169,15 @@ const AttendanceScanner: React.FC<AttendanceScannerProps> = ({ userRole }) => {
 
   const onScanSuccess = (decodedText: string) => {
     // ⚡ An toàn: Trích xuất ID từ QR cũ (text) hoặc QR mới (URL)
-    const studentId = extractStudentId(decodedText);
-    if (!studentId) return;
+    const scannedId = extractStudentId(decodedText);
+    if (!scannedId) return;
+
+    // ⚡ Tìm linh hoạt (chữ thường, thiếu tiền tố ID/HS) rồi dùng đúng mã trong CSDL để gửi lên server
+    const studentInfo = studentMap.get(scannedId) ||
+      studentMap.get(scannedId.toLowerCase()) ||
+      studentMap.get(scannedId.replace(/^(ID|HS)/i, '').toLowerCase()) ||
+      { id: scannedId, name: scannedId, className: '---' }; // FALLBACK: Hiện ID thay vì "Chưa gán tên"
+    const studentId = studentInfo.id;
 
     // ⚡ CHIẾN THUẬT DEBOUNCE: Chống quét nhanh nhiều lần (0ms delay)
     if (processingIdsRef.current.has(studentId)) return;
@@ -188,18 +189,8 @@ const AttendanceScanner: React.FC<AttendanceScannerProps> = ({ userRole }) => {
 
     console.log(`[Scanner] Đã đọc mã: ${studentId}`);
 
-    // ⚡ Tìm thông tin linh hoạt (Hỗ trợ tiền tốID, HS hoặc ID trần)
-    const lookupId = studentId.toLowerCase();
-    const cleanId = studentId.replace(/^(ID|HS)/i, '').toLowerCase();
-
-    // Tìm trong map bản gốc, bản thường, hoặc bản đã xóa tiền tố HS/ID
-    const studentInfo = studentMap.get(studentId) ||
-      studentMap.get(lookupId) ||
-      studentMap.get(cleanId) ||
-      { name: studentId, className: '---' }; // FALLBACK: Hiện ID thay vì "Chưa gán tên"
-
     // ⚡ Kiểm tra trùng tại máy khách (render-stable check)
-    if (todayScannedIds.has(studentId) || todayScannedIds.has(lookupId) || todayScannedIds.has(cleanId)) {
+    if (todayScannedIds.has(studentId)) {
       console.log(`[Scanner] ✋ Trùng lặp local: ${studentId}.`);
       if (scannerStatus === 'idle') {
         const name = studentInfo.name;
@@ -222,6 +213,9 @@ const AttendanceScanner: React.FC<AttendanceScannerProps> = ({ userRole }) => {
     setPendingIds(prev => new Set(prev).add(studentId + '_' + timeStr));
     setTodayScannedIds(prev => new Set(prev).add(studentId));
 
+    // Ghi không thành công thì phải cho phép quét lại
+    const allowRescan = () => setTodayScannedIds(prev => { const n = new Set(prev); n.delete(studentId); return n; });
+
     console.log(`[GAS] Đang gửi yêu cầu ghi nhận cho: ${studentId}...`);
     api.recordAttendance(studentId)
       .then((result: any) => {
@@ -242,6 +236,7 @@ const AttendanceScanner: React.FC<AttendanceScannerProps> = ({ userRole }) => {
           setScannerStatus('error');
           setTimeout(() => setScannerStatus('idle'), 3000);
         } else {
+          allowRescan();
           setErrorMessage(result.message || 'Lỗi từ hệ thống. Hãy thử lại!');
           setScannerStatus('error');
           setScannedList(prev => prev.map(item =>
@@ -254,7 +249,8 @@ const AttendanceScanner: React.FC<AttendanceScannerProps> = ({ userRole }) => {
       })
       .catch((err: any) => {
         console.error('[Attendance] Lỗi ghi GAS:', err);
-        setErrorMessage('Lỗi kết nối mạng. ID này sẽ được lưu tạm.');
+        allowRescan();
+        setErrorMessage(`CHƯA ghi nhận ${studentInfo.name} do lỗi kết nối. Vui lòng quét lại!`);
         setScannerStatus('error');
         setScannedList(prev => prev.map(item =>
           item.id === studentId && item.time === timeStr
@@ -265,6 +261,10 @@ const AttendanceScanner: React.FC<AttendanceScannerProps> = ({ userRole }) => {
         setTimeout(() => setScannerStatus('idle'), 4000);
       });
   };
+
+  // Thư viện quét giữ callback từ lúc khởi động; đi qua ref để luôn dùng state mới nhất
+  const onScanSuccessRef = useRef(onScanSuccess);
+  onScanSuccessRef.current = onScanSuccess;
 
   const onScanFailure = (_error: any) => {
     // Ignore routine scan failures

@@ -6,6 +6,7 @@ import {
     ChevronRight, Users, CheckSquare, Square, Loader
 } from 'lucide-react';
 import { api } from '../services/gasApi';
+import { canAccessClass } from '../utils/permissions';
 
 
 interface Student {
@@ -107,7 +108,6 @@ const QRCard: React.FC<QRCardProps> = ({ student, selected, onToggle, selectionM
                 {/* Info */}
                 <div className="text-center w-full">
                     <p className="font-black text-slate-800 text-sm leading-tight line-clamp-2">
-                        {s => s.tenThanh && <span className="text-blue-600 mr-1">{s.tenThanh}</span>}
                         {fullName(student)}
                     </p>
                     <div className="flex items-center justify-center gap-2 mt-1">
@@ -173,17 +173,8 @@ const QRManager: React.FC<QRManagerProps> = ({ userRole, assignedClasses = '' })
     }, []);
 
     // Filter
-    const normalize = (s: string) =>
-        (s || '').trim().toUpperCase().replace(/^(LỚP|KHỐI)\s+/i, '').replace(/[^A-Z0-9]/g, '');
-
     const filtered = students.filter(s => {
-        // Permission
-        const rawAssigned = (assignedClasses || '').toUpperCase().trim();
-        let ok = userRole === 'ADMIN' || ['ALL', 'ADMIN', 'TOTAL'].includes(rawAssigned);
-        if (!ok && userRole === 'TEACHER' && rawAssigned) {
-            ok = rawAssigned.split(',').map(normalize).includes(normalize(s.lop));
-        }
-        if (!ok) return false;
+        if (!canAccessClass(userRole, assignedClasses, s.lop)) return false;
         if (filterClass !== 'ALL' && s.lop !== filterClass) return false;
         const name = fullName(s).toLowerCase();
         return !search || name.includes(search.toLowerCase()) || s.id.toLowerCase().includes(search.toLowerCase());

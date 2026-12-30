@@ -12,6 +12,15 @@
 var DEFAULT_SHEET_ID = "YOUR_SPREADSHEET_ID_HERE";
 var ADMIN_EMAIL = "YOUR_ADMIN_EMAIL_HERE";
 
+// PHẢI trùng với GOOGLE_CLIENT_ID trong constants.ts của frontend.
+// Nếu chưa cấu hình, backend sẽ từ chối mọi lượt đăng nhập.
+var GOOGLE_CLIENT_ID = "YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com";
+
+// Thời hạn một phiên đăng nhập (giờ)
+var SESSION_HOURS = 12;
+
+const SCORE_TYPES = ['GK1', 'HK1', 'GK2', 'HK2'];
+
 const SHEET_STUDENTS = 'Students';
 const SHEET_GRADES = 'Grades';
 const SHEET_USERS = 'Users';
@@ -74,11 +83,17 @@ function doPost(e) {
     const functionName = data.functionName;
     const args = data.args || [];
 
-    if (data.userEmail) _CURRENT_USER_EMAIL = data.userEmail;
+    // Danh tính CHỈ lấy từ sessionToken do server ký, không tin email client gửi lên.
+    _CURRENT_USER_EMAIL = verifySessionToken(data.sessionToken) || "";
     if (data.academicYear) _CURRENT_ACADEMIC_YEAR = data.academicYear;
 
+    // Các hàm gọi được khi chưa đăng nhập
+    const publicFunctions = [
+      'login', 'getAcademicYears', 'getStudentPublicProfile', 'getStudentAttendanceSummary'
+    ];
+
     const whitelist = [
-      'getRole', 'getCurrentUserEmail', 'getInitialAppData',
+      'login', 'getRole', 'getCurrentUserEmail', 'getInitialAppData',
       'getAllStudentsWithPermission', 'getAllClassesWithPermission', 'getAllClasses',
       'findStudentById', 'getStudentScores', 'getMultipleStudentScores',
       'recordScoresBatch', 'getClassSummariesFast',
@@ -86,12 +101,15 @@ function doPost(e) {
       'getAllUsers', 'findUserByEmail', 'addUser', 'updateUser', 'deleteUser',
       'exportStudentList', 'exportGradesList',
       'sendSupportTicket', 'getNotifications', 'deleteNotification',
-      'getAttendanceReport', 'recordAttendance', 'getTodayScannedIds',
+      'getAttendanceRoster', 'getAttendanceReport', 'recordAttendance', 'getTodayScannedIds',
       'exportAttendanceReport',
       'getAcademicYears', 'addAcademicYear', 'deleteAcademicYear',
-      'getStudentPublicProfile', 'getStudentAttendanceSummary',
-      'testDbConnection'
+      'getStudentPublicProfile', 'getStudentAttendanceSummary'
     ];
+
+    if (!_CURRENT_USER_EMAIL && !publicFunctions.includes(functionName)) {
+      throw new Error('SESSION_EXPIRED');
+    }
 
     if (whitelist.includes(functionName) && typeof this[functionName] === 'function') {
       const result = this[functionName].apply(this, args);
@@ -161,6 +179,15 @@ function safeSheet(name) {
 
 function getCurrentUserEmail() { return _CURRENT_USER_EMAIL || "anonymous@gmail.com"; }
 
+/**
+ * Chuẩn bị chuỗi để ghi vào Sheet dưới dạng văn bản.
+ * Dấu nháy đơn ở đầu giúp: (1) giữ số 0 đầu của SĐT/mã, (2) chặn chèn công thức (=IMPORTXML...).
+ */
+function txt(v) {
+  var s = (v === null || v === undefined) ? '' : String(v);
+  return /^[=+\-@']|^0\d/.test(s) ? "'" + s : s;
+}
+
 function nowVN() {
   return Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd HH:mm:ss');
 }
@@ -168,6 +195,8 @@ function nowVN() {
 function formatDateVN(val) {
   if (!val || val === '') return '';
   try {
+    // Ô dạng văn bản đã ở định dạng ngày/tháng/năm thì giữ nguyên (new Date sẽ đảo ngày và tháng)
+    if (!(val instanceof Date) && /^\d{1,2}\/\d{1,2}\/\d{4}/.test(String(val))) return String(val);
     var d = (val instanceof Date) ? val : new Date(val);
     if (isNaN(d.getTime())) return String(val);
     return Utilities.formatDate(d, 'Asia/Ho_Chi_Minh', 'dd/MM/yyyy');
@@ -179,6 +208,77 @@ function formatDateVN(val) {
 // ================================================================
 // 6. AUTH & ROLE
 // ================================================================
+
+function getSessionSecret() {
+  var props = PropertiesService.getScriptProperties();
+  var secret = props.getProperty('TNTT_SESSION_SECRET');
+  if (secret) return secret;
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    secret = props.getProperty('TNTT_SESSION_SECRET');
+    if (!secret) {
+      secret = Utilities.getUuid() + Utilities.getUuid();
+      props.setProperty('TNTT_SESSION_SECRET', secret);
+    }
+    return secret;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function signSessionPayload(payload) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(payload, getSessionSecret()));
+}
+
+function createSessionToken(email) {
+  var payload = Utilities.base64EncodeWebSafe(JSON.stringify({
+    email: email,
+    exp: Date.now() + SESSION_HOURS * 3600 * 1000
+  }));
+  return payload + '.' + signSessionPayload(payload);
+}
+
+/** Trả về email nếu token hợp lệ và còn hạn, ngược lại trả về null. */
+function verifySessionToken(token) {
+  if (!token) return null;
+  var parts = String(token).split('.');
+  if (parts.length !== 2 || signSessionPayload(parts[0]) !== parts[1]) return null;
+  try {
+    var data = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(parts[0])).getDataAsString());
+    return data.exp > Date.now() ? data.email : null;
+  } catch (e) { return null; }
+}
+
+/** Xác minh Google ID token với Google, trả về email đã được xác thực. */
+function verifyGoogleIdToken(idToken) {
+  if (!GOOGLE_CLIENT_ID || GOOGLE_CLIENT_ID.indexOf('YOUR_') === 0) {
+    throw new Error('Backend chưa cấu hình GOOGLE_CLIENT_ID.');
+  }
+  if (!idToken) throw new Error('Thiếu thông tin đăng nhập Google.');
+
+  var res = UrlFetchApp.fetch(
+    'https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(idToken),
+    { muteHttpExceptions: true }
+  );
+  if (res.getResponseCode() !== 200) throw new Error('Đăng nhập Google không hợp lệ hoặc đã hết hạn.');
+
+  var info = JSON.parse(res.getContentText());
+  var validIssuer = info.iss === 'accounts.google.com' || info.iss === 'https://accounts.google.com';
+  if (info.aud !== GOOGLE_CLIENT_ID || !validIssuer || String(info.email_verified) !== 'true' || !info.email) {
+    throw new Error('Đăng nhập Google không hợp lệ.');
+  }
+  return String(info.email).toLowerCase();
+}
+
+function login(idToken) {
+  _CURRENT_USER_EMAIL = verifyGoogleIdToken(idToken);
+  _USER_ROLE_CACHE = null;
+  var data = getInitialAppData();
+  data.sessionToken = createSessionToken(_CURRENT_USER_EMAIL);
+  return data;
+}
 
 function getRole() {
   if (_USER_ROLE_CACHE) return _USER_ROLE_CACHE;
@@ -195,8 +295,8 @@ function getRole() {
     try {
       var rows = getValues(SHEET_USERS);
       for (var i = 1; i < rows.length; i++) {
-        if (rows[i][0] && String(rows[i][0]).toLowerCase() === email) {
-          _USER_ROLE_CACHE = rows[i][1] || 'GUEST';
+        if (rows[i][0] && String(rows[i][0]).toLowerCase().trim() === email) {
+          _USER_ROLE_CACHE = String(rows[i][1] || 'GUEST').toUpperCase().trim();
           return _USER_ROLE_CACHE;
         }
       }
@@ -217,52 +317,104 @@ function requireRole() {
   }
 }
 
+/** Chuỗi phân lớp của người dùng hiện tại ("ALL" với Admin). */
+function getAssignedClasses() {
+  if (getRole() === 'ADMIN') return 'ALL';
+  var email = getCurrentUserEmail().toLowerCase();
+  try {
+    var users = getValues(SHEET_USERS);
+    for (var i = 1; i < users.length; i++) {
+      if (users[i][0] && String(users[i][0]).toLowerCase().trim() === email) {
+        return String(users[i][3] || '');
+      }
+    }
+  } catch (e) {}
+  return '';
+}
+
+// Giữ đồng bộ với utils/permissions.ts
+function normalizeClass(name) {
+  return String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'D')
+    .toUpperCase().trim().replace(/^(LOP|KHOI)\s+/, '').replace(/[^A-Z0-9]/g, '');
+}
+
+/** Trả về hàm kiểm tra người dùng hiện tại có được truy cập một lớp hay không. */
+function getClassAccessChecker() {
+  var role = getRole();
+  if (role === 'ADMIN') return function () { return true; };
+  if (role !== 'TEACHER') return function () { return false; };
+
+  var assigned = getAssignedClasses().toUpperCase().trim();
+  if (['ALL', 'ADMIN', 'TOTAL'].includes(assigned)) return function () { return true; };
+  var allowed = assigned.split(',').map(normalizeClass).filter(Boolean);
+  return function (className) { return allowed.includes(normalizeClass(className)); };
+}
+
 // ================================================================
 // 7. STUDENTS
 // ================================================================
 
 function getAllStudents() {
-  var CACHE_KEY = "STUDENTS_LIST_CACHE_V2_" + _CURRENT_ACADEMIC_YEAR;
+  var CACHE_KEY = "STUDENTS_LIST_CACHE_V3_" + _CURRENT_ACADEMIC_YEAR;
   var cache = CacheService.getScriptCache();
   var cached = cache.get(CACHE_KEY);
   if (cached) return JSON.parse(cached);
 
-  var values = getValues(SHEET_STUDENTS)
-    .slice(1)
-    .filter(function (r) { return r[0]; })
-    .map(function (r) { return r.map(function (v) { return String(v || ''); }); });
+  var rows = getValues(SHEET_STUDENTS).slice(1).filter(function (r) { return r[0]; });
+  var tz = rows.length ? getSS().getSpreadsheetTimeZone() : '';
+  var values = rows.map(function (r) {
+    return r.map(function (v) {
+      // Ngày trả về dạng yyyy-MM-dd để không bị lệch ngày do múi giờ
+      if (v instanceof Date) return Utilities.formatDate(v, tz, 'yyyy-MM-dd');
+      return String(v || '');
+    });
+  });
 
   try { cache.put(CACHE_KEY, JSON.stringify(values), 300); } catch (e) { }
   return values;
 }
 
-function getAllClasses() {
-  var classes = getAllStudents().map(function (s) { return s[4]; });
+/** Danh sách học sinh thuộc các lớp mà người dùng hiện tại được phân công. */
+function getAccessibleStudents() {
+  var canAccess = getClassAccessChecker();
+  return getAllStudents().filter(function (s) { return canAccess(s[4]); });
+}
+
+function uniqueClasses(students) {
+  var classes = students.map(function (s) { return s[4]; });
   return [...new Set(classes)].filter(function (c) { return c; }).sort();
+}
+
+function getAllClasses() {
+  requireRole('ADMIN', 'TEACHER');
+  return uniqueClasses(getAllStudents());
 }
 
 function getAllStudentsWithPermission() {
   requireRole('ADMIN', 'TEACHER');
-  return getAllStudents();
+  return getAccessibleStudents();
 }
 
 function getAllClassesWithPermission() {
   requireRole('ADMIN', 'TEACHER');
-  return getAllClasses();
+  return uniqueClasses(getAccessibleStudents());
 }
 
 function findStudentById(id) {
   requireRole('ADMIN', 'TEACHER');
-  return getAllStudents().find(function (s) { return s[0] === String(id); }) || null;
+  return getAccessibleStudents().find(function (s) { return s[0] === String(id); }) || null;
+}
+
+function studentRowValues(o) {
+  return [
+    o.tenThanh, o.hoDem, o.ten, o.lop, o.ngaySinh, o.ngayRuaToi, o.phuHuynh, o.giaoKhu, o.sdt
+  ].map(txt);
 }
 
 function addStudent(o) {
   requireRole('ADMIN');
   var id = "HS" + Date.now();
-  safeSheet(SHEET_STUDENTS).appendRow([
-    id, o.tenThanh || '', o.hoDem || '', o.ten || '', o.lop || '',
-    o.ngaySinh || '', o.ngayRuaToi || '', o.phuHuynh || '', o.giaoKhu || '', o.sdt || ''
-  ]);
+  safeSheet(SHEET_STUDENTS).appendRow([id].concat(studentRowValues(o)));
   
   try {
     var notiSheet = safeSheet(SHEET_NOTIFICATIONS);
@@ -283,10 +435,7 @@ function updateStudent(id, o) {
   var data = getValues(SHEET_STUDENTS);
   for (var i = 1; i < data.length; i++) {
     if (String(data[i][0]) === String(id)) {
-      sheet.getRange(i + 1, 2, 1, 9).setValues([[
-        o.tenThanh || '', o.hoDem || '', o.ten || '', o.lop || '',
-        o.ngaySinh || '', o.ngayRuaToi || '', o.phuHuynh || '', o.giaoKhu || '', o.sdt || ''
-      ]]);
+      sheet.getRange(i + 1, 2, 1, 9).setValues([studentRowValues(o)]);
 
       try {
         var notiSheet = safeSheet(SHEET_NOTIFICATIONS);
@@ -332,45 +481,51 @@ function calculateRank(avg) {
   return 'Yếu';
 }
 
+/**
+ * Điểm mới nhất theo từng học sinh và loại điểm: { id: { GK1: {score, time, date} } }.
+ * Sheet Grades chỉ ghi thêm dòng; dòng có điểm trống nghĩa là điểm đó đã bị xoá.
+ */
+function getLatestScores() {
+  var latest = {};
+  getValues(SHEET_GRADES).slice(1).forEach(function (r) {
+    var id = String(r[0]);
+    var type = String(r[1]);
+    if (!id || !type) return;
+
+    var cleared = String(r[2]).trim() === '';
+    var score = parseFloat(r[2]);
+    if (!cleared && isNaN(score)) return;
+
+    var time = (r[3] instanceof Date ? r[3] : new Date(r[3])).getTime() || 0;
+    if (!latest[id]) latest[id] = {};
+    // ">=": hai lần lưu trong cùng một giây thì dòng ghi sau được ưu tiên
+    if (!latest[id][type] || time >= latest[id][type].time) {
+      latest[id][type] = { score: cleared ? null : score, time: time, date: r[3] };
+    }
+  });
+
+  Object.keys(latest).forEach(function (id) {
+    Object.keys(latest[id]).forEach(function (type) {
+      if (latest[id][type].score === null) delete latest[id][type];
+    });
+    if (Object.keys(latest[id]).length === 0) delete latest[id];
+  });
+  return latest;
+}
+
 function getGradesMap() {
-  var CACHE_KEY = "GRADES_MAP_CACHE_V2_" + _CURRENT_ACADEMIC_YEAR;
+  var CACHE_KEY = "GRADES_MAP_CACHE_V3_" + _CURRENT_ACADEMIC_YEAR;
   var cache = CacheService.getScriptCache();
   var cached = cache.get(CACHE_KEY);
   if (cached) return JSON.parse(cached);
 
-  var grades = getValues(SHEET_GRADES).slice(1);
-  var map = {};
-
-  grades.forEach(function (r) {
-    var studentId = String(r[0]);
-    if (!studentId) return;
-    var type = String(r[1]);
-    var score = parseFloat(r[2]);
-    var dateVal = r[3] instanceof Date ? r[3].getTime() : new Date(r[3]).getTime();
-
-    if (isNaN(score) || !type) return;
-
-    if (!map[studentId]) {
-      map[studentId] = { latestScores: {} };
-    }
-    var student = map[studentId];
-    if (!student.latestScores[type] || dateVal > student.latestScores[type].time) {
-      student.latestScores[type] = { score: score, time: dateVal, date: r[3] };
-    }
-  });
-
+  var latest = getLatestScores();
   var finalMap = {};
-  Object.keys(map).forEach(function (id) {
-    var student = map[id];
-    var scores = student.latestScores;
-    var vals = Object.values(scores).map(function (s) { return s.score; });
-    var avg = vals.length ? (vals.reduce(function (a, b) { return a + b; }, 0) / vals.length).toFixed(1) : 'N/A';
-    
-    finalMap[id] = {
-      scores: scores,
-      average: avg,
-      rank: calculateRank(avg)
-    };
+  Object.keys(latest).forEach(function (id) {
+    var vals = Object.values(latest[id]).map(function (s) { return s.score; });
+    // Làm tròn giống calculateRank để điểm hiển thị luôn khớp xếp loại
+    var avg = (Math.round(vals.reduce(function (a, b) { return a + b; }, 0) / vals.length * 10) / 10).toFixed(1);
+    finalMap[id] = { scores: latest[id], average: avg, rank: calculateRank(avg) };
   });
 
   try { cache.put(CACHE_KEY, JSON.stringify(finalMap), 300); } catch (e) { }
@@ -378,17 +533,16 @@ function getGradesMap() {
 }
 
 function getStudentScores(studentId) {
-  requireRole('ADMIN', 'TEACHER');
-  var map = getGradesMap();
-  return map[studentId] || { scores: {}, average: 'N/A', rank: '---' };
+  return getMultipleStudentScores([studentId])[studentId];
 }
 
 function getMultipleStudentScores(ids) {
   requireRole('ADMIN', 'TEACHER');
   var map = getGradesMap();
+  var accessible = new Set(getAccessibleStudents().map(function (s) { return s[0]; }));
   var res = {};
   ids.forEach(function (id) {
-    res[id] = map[id] || { scores: {}, average: 'N/A', rank: '---' };
+    res[id] = (accessible.has(String(id)) && map[id]) || { scores: {}, average: 'N/A', rank: '---' };
   });
   return res;
 }
@@ -398,13 +552,31 @@ function recordScoresBatch(dataList) {
   var sheet = safeSheet(SHEET_GRADES);
   var timestamp = nowVN();
   var teacherEmail = getCurrentUserEmail();
-  
-  var rows = dataList
-    .filter(function (d) { return d.id && d.score !== null && d.score !== ''; })
-    .map(function (d) { return [String(d.id), d.type, parseFloat(d.score), timestamp, teacherEmail]; });
+  var accessible = new Set(getAccessibleStudents().map(function (s) { return s[0]; }));
+
+  // Kiểm tra toàn bộ trước khi ghi: một mục sai thì không ghi mục nào
+  var rows = dataList.map(function (d) {
+    var id = String(d.id);
+    if (!accessible.has(id)) throw new Error('Bạn không có quyền nhập điểm cho học sinh ' + id);
+    if (!SCORE_TYPES.includes(d.type)) throw new Error('Loại điểm không hợp lệ: ' + d.type);
+
+    // Điểm trống = xoá điểm (ghi một dòng trống để vẫn giữ lịch sử)
+    var cleared = d.score === null || d.score === undefined || d.score === '';
+    var score = cleared ? '' : Number(d.score);
+    if (!cleared && !(score >= 0 && score <= 10)) throw new Error('Điểm phải từ 0 đến 10: ' + d.score);
+    return [txt(id), d.type, score, timestamp, teacherEmail];
+  });
   
   if (rows.length) {
-    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, 5).setValues(rows);
+    // Khoá để hai giáo viên lưu cùng lúc không ghi đè dòng của nhau
+    var lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    try {
+      sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, 5).setValues(rows);
+      SpreadsheetApp.flush();
+    } finally {
+      lock.releaseLock();
+    }
     
     try {
       var notiSheet = safeSheet(SHEET_NOTIFICATIONS);
@@ -432,26 +604,13 @@ function recordScoresBatch(dataList) {
 function getClassSummariesFast() {
   try {
     requireRole('ADMIN', 'TEACHER');
-    var DASH_CACHE_KEY = "TNTT_DASHBOARD_V6_" + _CURRENT_ACADEMIC_YEAR;
+    var DASH_CACHE_KEY = "TNTT_DASHBOARD_V7_" + _CURRENT_ACADEMIC_YEAR;
     var cache = CacheService.getScriptCache();
     var cached = cache.get(DASH_CACHE_KEY);
     if (cached) return JSON.parse(cached);
 
     var students = getAllStudents();
-    var grades = getValues(SHEET_GRADES).slice(1);
-
-    var scoresMap = {};
-    grades.forEach(function (r) {
-      var id = String(r[0]);
-      var type = String(r[1]);
-      var score = parseFloat(r[2]);
-      var dateVal = r[3] instanceof Date ? r[3].getTime() : new Date(r[3]).getTime();
-      if (!id || isNaN(score) || !type) return;
-      if (!scoresMap[id]) scoresMap[id] = {};
-      if (!scoresMap[id][type] || dateVal > scoresMap[id][type].time) {
-        scoresMap[id][type] = { score: score, time: dateVal };
-      }
-    });
+    var scoresMap = getLatestScores();
 
     var summaries = {};
     var overall = {
@@ -503,10 +662,10 @@ function getClassSummariesFast() {
 function clearDashboardCache() {
   var suffix = _CURRENT_ACADEMIC_YEAR;
   var cache = CacheService.getScriptCache();
-  cache.remove("TNTT_DASHBOARD_V6_" + suffix);
-  cache.remove("STUDENTS_LIST_CACHE_V2_" + suffix);
-  cache.remove("GRADES_MAP_CACHE_V2_" + suffix);
-  cache.remove("TODAY_SCANNED_" + suffix);
+  cache.remove("TNTT_DASHBOARD_V7_" + suffix);
+  cache.remove("STUDENTS_LIST_CACHE_V3_" + suffix);
+  cache.remove("GRADES_MAP_CACHE_V3_" + suffix);
+  cache.remove(todayScannedKey());
   _SHEET_VALS_CACHE = {};
 }
 
@@ -515,35 +674,10 @@ function clearDashboardCache() {
 // ================================================================
 
 function getInitialAppData() {
-  var role = getRole();
-  var email = getCurrentUserEmail().toLowerCase();
-  
-  var assignedClasses = "";
-  if (role === 'ADMIN') {
-    assignedClasses = "ALL";
-  } else {
-    try {
-      var users = getValues(SHEET_USERS);
-      for (var i = 1; i < users.length; i++) {
-        if (users[i][0] && String(users[i][0]).toLowerCase() === email) {
-          assignedClasses = users[i][3] || "";
-          break;
-        }
-      }
-    } catch (e) {}
-  }
-
-  var students = (role === 'ADMIN' || role === 'TEACHER') ? getAllStudents() : [];
-  var classes = (role === 'ADMIN' || role === 'TEACHER') ? getAllClasses() : [];
-  var dashboard = (role === 'ADMIN' || role === 'TEACHER') ? getClassSummariesFast() : null;
-  
   return {
-    role: role,
-    email: email,
-    assignedClasses: assignedClasses,
-    students: students,
-    classes: classes,
-    dashboard: dashboard,
+    role: getRole(),
+    email: getCurrentUserEmail().toLowerCase(),
+    assignedClasses: getAssignedClasses(),
     academicYear: _CURRENT_ACADEMIC_YEAR
   };
 }
@@ -602,7 +736,7 @@ function addUser(u) {
     return updateUser(email, u);
   }
   
-  safeSheet(SHEET_USERS).appendRow([u.email, u.role, u.fullName || '', u.assignedClasses || '']);
+  safeSheet(SHEET_USERS).appendRow([email, u.role, u.fullName, u.assignedClasses].map(txt));
   return { success: true };
 }
 
@@ -625,7 +759,7 @@ function updateUser(email, u) {
   }
 
   if (firstFoundIndex !== -1) {
-    sheet.getRange(firstFoundIndex + 1, 1, 1, 4).setValues([[email, u.role, u.fullName || '', u.assignedClasses || '']]);
+    sheet.getRange(firstFoundIndex + 1, 1, 1, 4).setValues([[email, u.role, u.fullName, u.assignedClasses].map(txt)]);
     
     if (rowsToDelete.length > 0) {
       for (var j = rowsToDelete.length - 1; j >= 0; j--) {
@@ -643,12 +777,16 @@ function deleteUser(email) {
   requireRole('ADMIN');
   var sheet = safeSheet(SHEET_USERS);
   var data = getValues(SHEET_USERS);
-  for (var i = 1; i < data.length; i++) {
-    if (String(data[i][0]).toLowerCase() === email.toLowerCase()) {
+  var target = String(email).toLowerCase().trim();
+  var deleted = false;
+  // Xoá mọi dòng trùng email (từ dưới lên), nếu không tài khoản vẫn còn quyền
+  for (var i = data.length - 1; i >= 1; i--) {
+    if (String(data[i][0]).toLowerCase().trim() === target) {
       sheet.deleteRow(i + 1);
-      return { success: true };
+      deleted = true;
     }
   }
+  if (deleted) return { success: true };
   return { success: false, message: "Không tìm thấy tài khoản: " + email };
 }
 
@@ -660,7 +798,7 @@ function sendSupportTicket(d) {
   var sheet = safeSheet(SHEET_NOTIFICATIONS);
   var id = "NT" + Date.now();
   var email = getCurrentUserEmail();
-  sheet.appendRow([id, email, d.subject, d.message, nowVN()]);
+  sheet.appendRow([id, email, txt(d.subject), txt(d.message), nowVN()]);
   return { success: true };
 }
 
@@ -687,6 +825,15 @@ function deleteNotification(id) {
 // ================================================================
 // 13. ATTENDANCE
 // ================================================================
+
+/**
+ * Danh bạ tối thiểu (mã, tên, lớp) của toàn bộ học sinh để máy quét hiện tên.
+ * Giáo viên trực điểm danh quét cả lớp không phụ trách, nên không lọc theo phân lớp.
+ */
+function getAttendanceRoster() {
+  requireRole('ADMIN', 'TEACHER');
+  return getAllStudents().map(function (s) { return s.slice(0, 5); });
+}
 
 function recordAttendance(studentId) {
   requireRole('ADMIN', 'TEACHER');
@@ -723,7 +870,8 @@ function recordAttendance(studentId) {
     }
 
     var logSheet = safeSheet(SHEET_ATTENDANCE);
-    logSheet.appendRow([timestamp, studentIdStr, studentName, studentClass, teacherEmail]);
+    logSheet.appendRow([timestamp, txt(studentIdStr), txt(studentName), txt(studentClass), teacherEmail]);
+    SpreadsheetApp.flush();
     
     updateTodayScannedCache(studentIdStr);
 
@@ -735,9 +883,14 @@ function recordAttendance(studentId) {
   }
 }
 
+// Khoá cache có kèm ngày để danh sách hôm qua không chặn lượt điểm danh hôm nay
+function todayScannedKey() {
+  return "TODAY_SCANNED_" + _CURRENT_ACADEMIC_YEAR + "_" + nowVN().split(' ')[0];
+}
+
 function updateTodayScannedCache(newId) {
   var cache = CacheService.getScriptCache();
-  var CACHE_KEY = "TODAY_SCANNED_" + _CURRENT_ACADEMIC_YEAR;
+  var CACHE_KEY = todayScannedKey();
   var cached = cache.get(CACHE_KEY);
   var ids = cached ? JSON.parse(cached) : null;
   
@@ -748,7 +901,8 @@ function updateTodayScannedCache(newId) {
 }
 
 function getTodayScannedIds() {
-  var CACHE_KEY = "TODAY_SCANNED_" + _CURRENT_ACADEMIC_YEAR;
+  requireRole('ADMIN', 'TEACHER');
+  var CACHE_KEY = todayScannedKey();
   var cache = CacheService.getScriptCache();
   var cached = cache.get(CACHE_KEY);
   if (cached) return JSON.parse(cached);
@@ -788,10 +942,10 @@ function getAttendanceReport(startDateStr, endDateStr, limit) {
   requireRole('ADMIN', 'TEACHER');
   
   var header = ['Timestamp', 'StudentID', 'FullName', 'Class', 'Teacher'];
-  var fetchLimit = limit || 5000;
+  var fetchLimit = limit || 50000;
   
   if (!startDateStr && !endDateStr) {
-    var tailRows = getValuesTail(SHEET_ATTENDANCE, 500);
+    var tailRows = getValuesTail(SHEET_ATTENDANCE, limit || 500);
     return [header].concat(tailRows);
   }
 
@@ -828,14 +982,27 @@ function getExportFolder() {
   var folderName = "TNTT_EXPORTS_" + _CURRENT_ACADEMIC_YEAR;
   var it = DriveApp.getFoldersByName(folderName);
   var folder = it.hasNext() ? it.next() : DriveApp.createFolder(folderName);
-  folder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  // Thu hồi chế độ "ai có link cũng xem được" mà phiên bản cũ đã bật cho thư mục
+  if (folder.getSharingAccess() !== DriveApp.Access.PRIVATE) {
+    folder.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.VIEW);
+  }
   return folder;
+}
+
+/** Chuyển file vào thư mục xuất, chỉ chia sẻ cho người vừa yêu cầu, trả về link tải xlsx. */
+function publishExport(fileId) {
+  var file = DriveApp.getFileById(fileId);
+  file.moveTo(getExportFolder());
+  var email = getCurrentUserEmail().toLowerCase();
+  var owner = file.getOwner();
+  if (!owner || owner.getEmail().toLowerCase() !== email) file.addViewer(email);
+  return "https://docs.google.com/spreadsheets/d/" + fileId + "/export?format=xlsx&authuser=" + encodeURIComponent(email);
 }
 
 function exportStudentList(scope, className) {
   try {
     requireRole('ADMIN', 'TEACHER');
-    var students = getAllStudents();
+    var students = getAccessibleStudents();
     var target = (scope === 'CLASS' && className) ? students.filter(function (s) { return s[4] === className; }) : students;
     if (target.length === 0) return { success: false, message: "Không có học sinh nào để xuất." };
 
@@ -849,23 +1016,19 @@ function exportStudentList(scope, className) {
     ws.setName("Danh Sách Học Sinh");
 
     ws.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight("bold").setBackground("#1a73e8").setFontColor("#ffffff");
-    var rows = target.map(function (s) { return [s[0], s[1], s[2], s[3], s[4], formatDateVN(s[5]), formatDateVN(s[6]), s[7], s[8], s[9]]; });
+    var rows = target.map(function (s) { return [s[0], s[1], s[2], s[3], s[4], formatDateVN(s[5]), formatDateVN(s[6]), s[7], s[8], s[9]].map(txt); });
     if (rows.length > 0) ws.getRange(2, 1, rows.length, header.length).setValues(rows);
     ws.setFrozenRows(1);
     ws.autoResizeColumns(1, header.length);
 
-    var fileDrive = DriveApp.getFileById(fileId);
-    fileDrive.moveTo(getExportFolder());
-    fileDrive.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-
-    return { success: true, downloadUrl: "https://docs.google.com/spreadsheets/d/" + fileId + "/export?format=xlsx" };
+    return { success: true, downloadUrl: publishExport(fileId) };
   } catch (e) { return { success: false, message: "Lỗi xuất danh sách: " + e.toString() }; }
 }
 
 function exportGradesList(scope, className) {
   try {
     requireRole('ADMIN', 'TEACHER');
-    var students = getAllStudents();
+    var students = getAccessibleStudents();
     var target = (scope === 'CLASS' && className) ? students.filter(function (s) { return s[4] === className; }) : students;
     if (target.length === 0) return { success: false, message: "Không có học sinh nào để xuất." };
 
@@ -873,11 +1036,12 @@ function exportGradesList(scope, className) {
     var timestamp = Utilities.formatDate(new Date(), "GMT+7", "dd-MM-yyyy_HHmm");
     var fileName = "BangDiem_" + (className || "ToanTruong") + "_" + timestamp;
 
+    var gradesMap = getGradesMap();
     var exportData = target.map(function (s) {
-      var scoreData = getStudentScores(s[0]);
+      var scoreData = gradesMap[s[0]] || { scores: {}, average: 'N/A', rank: '---' };
       var sc = scoreData.scores || {};
       return [
-        s[0], s[1], s[2], s[3], s[4],
+        txt(s[0]), txt(s[1]), txt(s[2]), txt(s[3]), txt(s[4]),
         sc["GK1"] ? sc["GK1"].score : "", sc["HK1"] ? sc["HK1"].score : "",
         sc["GK2"] ? sc["GK2"].score : "", sc["HK2"] ? sc["HK2"].score : "",
         scoreData.average !== 'N/A' ? scoreData.average : "",
@@ -895,18 +1059,14 @@ function exportGradesList(scope, className) {
     ws.setFrozenRows(1);
     ws.autoResizeColumns(1, header.length);
 
-    var fileDrive = DriveApp.getFileById(fileId);
-    fileDrive.moveTo(getExportFolder());
-    fileDrive.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-
-    return { success: true, downloadUrl: "https://docs.google.com/spreadsheets/d/" + fileId + "/export?format=xlsx" };
+    return { success: true, downloadUrl: publishExport(fileId) };
   } catch (e) { return { success: false, message: "Lỗi xuất bảng điểm: " + e.toString() }; }
 }
 
 function exportAttendanceReport(startDateStr, endDateStr) {
   try {
     requireRole('ADMIN', 'TEACHER');
-    var attendanceData = getAttendanceReport(startDateStr, endDateStr, 20000);
+    var attendanceData = getAttendanceReport(startDateStr, endDateStr, 50000);
     if (attendanceData.length <= 1) return { success: false, message: "Không có dữ liệu điểm danh trong khoảng thời gian này." };
 
     var countMap = {};
@@ -922,9 +1082,9 @@ function exportAttendanceReport(startDateStr, endDateStr) {
       var sid = String(s[0]).trim();
       var count = countMap[sid] || 0;
       return [
-        sid, 
-        (s[1] + " " + s[2] + " " + s[3]).trim(),
-        s[4] || '---',
+        txt(sid), 
+        txt((s[1] + " " + s[2] + " " + s[3]).trim()),
+        txt(s[4] || '---'),
         count
       ];
     });
@@ -958,11 +1118,7 @@ function exportAttendanceReport(startDateStr, endDateStr) {
     ws.setFrozenRows(startRow);
     ws.autoResizeColumns(1, header.length);
 
-    var fileDrive = DriveApp.getFileById(fileId);
-    fileDrive.moveTo(getExportFolder());
-    fileDrive.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-
-    return { success: true, downloadUrl: "https://docs.google.com/spreadsheets/d/" + fileId + "/export?format=xlsx" };
+    return { success: true, downloadUrl: publishExport(fileId) };
   } catch (e) { return { success: false, message: "Lỗi xuất báo cáo: " + e.toString() }; }
 }
 
@@ -971,7 +1127,12 @@ function exportAttendanceReport(startDateStr, endDateStr) {
 // ================================================================
 
 function getAcademicYears() {
-  return getDatabaseMap();
+  var map = getDatabaseMap();
+  if (getRole() === 'ADMIN') return map;
+  // Hàm công khai: chỉ Admin mới thấy ID của Google Sheet
+  var years = {};
+  Object.keys(map).forEach(function (y) { years[y] = ''; });
+  return years;
 }
 
 function addAcademicYear(year, sheetId) {
@@ -1076,6 +1237,12 @@ function getStudentPublicProfile(studentId) {
   var scores = gradesMap[studentId] || { scores: {}, average: 'N/A', rank: '---' };
   var attendance = getStudentAttendanceSummary(studentId);
   
+  // Hồ sơ công khai không kèm số điện thoại, trừ người phụ trách lớp
+  if (!getClassAccessChecker()(student[4])) {
+    student = student.slice();
+    student[9] = '';
+  }
+  
   return {
     student: student,
     scores: scores,
@@ -1084,7 +1251,7 @@ function getStudentPublicProfile(studentId) {
 }
 
 // ================================================================
-// 18. DEBUG: TEST DB CONNECTION
+// 18. DEBUG: TEST DB CONNECTION (chỉ chạy trong Apps Script editor)
 // ================================================================
 
 function testDbConnection() {

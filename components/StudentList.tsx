@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../services/gasApi';
+import { canAccessClass } from '../utils/permissions';
+import { formatDate, parseDate, toISODate } from '../utils/dateUtils';
 import { Student, StudentScores } from '../types';
 import {
   Search, Plus, User, Calendar, MapPin,
@@ -56,11 +58,9 @@ const StudentList: React.FC<StudentListProps> = ({ userRole, assignedClasses = '
     sdt: row[9],
   });
 
-  const formatDateForInput = (isoString: string) => {
-    if (!isoString) return '';
-    const date = new Date(isoString);
-    if (isNaN(date.getTime())) return '';
-    return date.toISOString().split('T')[0];
+  const formatDateForInput = (value: string) => {
+    const date = parseDate(value);
+    return date ? toISODate(date) : '';
   };
 
   const fetchData = async () => {
@@ -178,29 +178,7 @@ const StudentList: React.FC<StudentListProps> = ({ userRole, assignedClasses = '
   // --- RENDER LOGIC ---
 
   const filteredStudents = students.filter(student => {
-    // Normalize: strip "LỚP ", "KHỐI ", non-alphanumeric, and whitespace
-    const normalize = (s: string) => (s || "").toString().trim().toUpperCase().replace(/^(LỚP|KHỐI)\s+/i, '').replace(/[^A-Z0-9]/g, '');
-
-    // Check for high-level permissions first (case insensitive)
-    const rawAssigned = (assignedClasses || "").toString().trim().toUpperCase();
-    let hasPermission = false;
-
-    if (userRole === 'ADMIN' || rawAssigned === 'ALL' || rawAssigned === 'ADMIN' || rawAssigned === 'TOTAL') {
-      hasPermission = true;
-    } else if (userRole === 'TEACHER') {
-      // STRICT: If no assigned classes, show nothing to protect data
-      if (!rawAssigned) {
-        hasPermission = false;
-      } else {
-        const allowed = rawAssigned.split(',').map(normalize).filter(Boolean);
-        const studentLop = normalize(student.lop);
-        hasPermission = allowed.includes(studentLop);
-      }
-    } else {
-      hasPermission = false;
-    }
-
-    if (!hasPermission) return false;
+    if (!canAccessClass(userRole, assignedClasses, student.lop)) return false;
 
     const matchesClass = filterClass === 'ALL' || student.lop === filterClass;
     const fullName = `${student.tenThanh} ${student.hoDem} ${student.ten}`.toLowerCase();
@@ -216,12 +194,6 @@ const StudentList: React.FC<StudentListProps> = ({ userRole, assignedClasses = '
 
   const getInitials = (name?: string, ho?: string) => {
     return `${ho ? ho.charAt(0) : ''}${name ? name.charAt(0) : ''}`.toUpperCase();
-  };
-
-  const formatDate = (d?: string) => {
-    if (!d) return '';
-    const date = new Date(d);
-    return isNaN(date.getTime()) ? d : date.toLocaleDateString('vi-VN');
   };
 
   if (loading) {
@@ -268,7 +240,7 @@ const StudentList: React.FC<StudentListProps> = ({ userRole, assignedClasses = '
                 placeholder="Tìm kiếm theo tên hoặc ID..."
                 className="w-full pl-12 pr-4 py-3.5 bg-white border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-50 focus:border-blue-500 outline-none transition-all shadow-sm font-medium"
                 value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
+                onChange={(e) => { setSearchTerm(e.target.value); setCurrentPage(1); }}
               />
             </div>
 
