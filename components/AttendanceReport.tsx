@@ -6,6 +6,7 @@ import {
 } from 'recharts';
 import { Users, FileText, TrendingUp, Calendar, AlertCircle, ChevronLeft, ChevronRight, FileSpreadsheet, Loader2 } from 'lucide-react';
 import { api } from '../services/gasApi';
+import { toISODate } from '../utils/dateUtils';
 
 // ================================================================
 // Helpers
@@ -16,14 +17,6 @@ function toVNDate(d: Date): string {
     const dd = String(d.getDate()).padStart(2, '0');
     const mm = String(d.getMonth() + 1).padStart(2, '0');
     return `${dd}/${mm}/${d.getFullYear()}`;
-}
-
-/** Trả về chuỗi "YYYY-MM-DD" từ Date object (Local time) */
-function toISODate(d: Date): string {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${dd}`;
 }
 
 /** Lấy Thứ Hai đầu tuần của ngày d */
@@ -99,7 +92,7 @@ const AttendanceReport: React.FC = () => {
 
     // Load học sinh 1 lần duy nhất
     useEffect(() => {
-        api.getAllStudentsWithPermission()
+        api.getAttendanceRoster()
             .then(data => setStudentsList(data || []))
             .catch(e => setError('Lỗi tải danh sách học sinh'));
     }, []);
@@ -120,6 +113,7 @@ const AttendanceReport: React.FC = () => {
     useEffect(() => {
         const loadReport = async () => {
             setLoading(true);
+            setError('');
             try {
                 let start: string | undefined;
                 let end: string | undefined;
@@ -220,7 +214,7 @@ const AttendanceReport: React.FC = () => {
         return reports.slice(1).map(row => {
             const ts = parseTimestamp(row[0]);
             const rawId = String(row[1] || row[2] || '').trim();
-            const info = sMap.get(rawId) || { name: 'Chưa gán tên', className: 'N/A' };
+            const info = sMap.get(rawId) || { name: row[2] || 'Chưa gán tên', className: row[3] || 'N/A' };
             return { ts, rawId, ...info, displayTime: ts ? ts.toLocaleString('vi-VN') : String(row[0]) };
         }).filter(r => r.ts !== null) as {
             ts: Date; rawId: string; name: string; className: string; displayTime: string;

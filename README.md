@@ -96,14 +96,18 @@ Mỗi sheet có header dòng đầu. Hệ thống sẽ tự động tạo header
 1. Vào **Extensions → Apps Script** trong Google Sheet của bạn
 2. Copy toàn bộ nội dung file `gas/backend.js` vào editor
 3. Sửa dòng `ADMIN_EMAIL` thành email của bạn (người quản trị)
-4. **Deploy → New Deployment** → chọn **Web App**
+4. Sửa dòng `GOOGLE_CLIENT_ID` thành Client ID tạo ở [mục 4](#4-cấu-hình-google-oauth) — phải **giống hệt** giá trị trong `constants.ts`, nếu không backend sẽ từ chối đăng nhập
+5. Chọn hàm `getSessionSecret` trong editor, bấm **Run** và cấp quyền khi được hỏi (backend cần quyền gọi dịch vụ ngoài để xác minh đăng nhập với Google)
+6. **Deploy → New Deployment** → chọn **Web App**
 
 | Cấu hình | Giá trị |
 |----------|---------|
 | **Execute as** | Me |
 | **Who has access** | Anyone |
 
-5. Copy URL Web App (dạng `https://script.google.com/macros/s/...`)
+7. Copy URL Web App (dạng `https://script.google.com/macros/s/...`)
+
+> **Nâng cấp từ bản cũ:** backend và frontend phải được cập nhật cùng lúc. Vào **Deploy → Manage deployments → Edit → New version** để giữ nguyên URL. Mọi người dùng sẽ phải đăng nhập lại một lần.
 
 ### 3. Kết nối Frontend với Backend
 
@@ -119,7 +123,7 @@ VITE_GAS_API_URL=https://script.google.com/macros/s/.../exec
 2. Tạo project mới → **APIs & Services → Credentials**
 3. Tạo **OAuth 2.0 Client ID** (Web Application)
 4. Thêm `http://localhost:3000` và domain của bạn vào "Authorized JavaScript origins"
-5. Copy Client ID → dán vào hằng số `GOOGLE_CLIENT_ID` trong file `constants.ts`
+5. Copy Client ID → dán vào hằng số `GOOGLE_CLIENT_ID` trong **cả hai** file `constants.ts` và `gas/backend.js`
 
 ---
 

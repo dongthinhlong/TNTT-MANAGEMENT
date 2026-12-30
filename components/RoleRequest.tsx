@@ -20,7 +20,7 @@ const RoleRequest: React.FC<RoleRequestProps> = ({ userEmail, currentRole }) => 
             // Chúng ta sẽ sử dụng api.sendSupportTicket nhưng gửi với định dạng đặc biệt 
             // để Admin biết đây là yêu cầu cấp quyền
             await api.sendSupportTicket({
-                subject: `[YỀU CẦU CẤP QUYỀN] - ${requestRole}`,
+                subject: `[YÊU CẦU CẤP QUYỀN] - ${requestRole}`,
                 message: `User: ${userEmail}\nRole mong muốn: ${requestRole}\nLý do: ${reason}`
             });
             setSubmitted(true);

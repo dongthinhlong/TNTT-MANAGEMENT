@@ -1,39 +1,31 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import Layout from './components/Layout';
-import StudentList from './components/StudentList';
-import GradeInput from './components/GradeInput';
-import Dashboard from './components/Dashboard';
-import Export from './components/Export';
-import UserManagement from './components/UserManagement';
-import DatabaseEditor from './components/DatabaseEditor';
-import RoleRequest from './components/RoleRequest';
-import AdminNotifications from './components/AdminNotifications';
 import Login from './components/Login';
 import StudentProfile from './components/StudentProfile'; // Import new component
 import StudentSearch from './components/StudentSearch'; // New Search Component
 import LandingPage from './components/LandingPage'; // Landing Page Import
-import AttendanceScanner from './components/AttendanceScanner';
-import QRManager from './components/QRManager';
-import BadgePrinter from './components/BadgePrinter';
-import AcademicYearManager from './components/AcademicYearManager';
 import Hub from './components/Hub';
-import { api } from './services/gasApi';
+import { api, session, SESSION_EXPIRED_EVENT } from './services/gasApi';
 import { Toaster, toast } from 'react-hot-toast';
-// Helper to decode JWT from Google
-const parseJwt = (token: string) => {
-  try {
-    const base64Url = token.split('.')[1];
-    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-    const jsonPayload = decodeURIComponent(window.atob(base64).split('').map(function (c) {
-      return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
-    }).join(''));
-    return JSON.parse(jsonPayload);
-  } catch (e) {
-    return null;
-  }
-};
 
-const App: React.FC = () => {
+// Tải từng màn hình khi cần để phụ huynh tra cứu trên điện thoại không phải tải cả thư viện biểu đồ, PDF...
+const StudentList = lazy(() => import('./components/StudentList'));
+const GradeInput = lazy(() => import('./components/GradeInput'));
+const Dashboard = lazy(() => import('./components/Dashboard'));
+const Export = lazy(() => import('./components/Export'));
+const UserManagement = lazy(() => import('./components/UserManagement'));
+const RoleRequest = lazy(() => import('./components/RoleRequest'));
+const AdminNotifications = lazy(() => import('./components/AdminNotifications'));
+const AttendanceScanner = lazy(() => import('./components/AttendanceScanner'));
+const QRManager = lazy(() => import('./components/QRManager'));
+const BadgePrinter = lazy(() => import('./components/BadgePrinter'));
+const AcademicYearManager = lazy(() => import('./components/AcademicYearManager'));
+
+const LoadingScreen = () => (
+  <div className="h-screen flex items-center justify-center text-gray-500">Đang tải dữ liệu...</div>
+);
+
+const AppContent: React.FC = () => {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [activeTab, setActiveTab] = useState('hub');
   const [userRole, setUserRole] = useState('GUEST');
@@ -74,9 +66,11 @@ const App: React.FC = () => {
     }
 
     // 2. Normal Auth Check
-    const savedToken = localStorage.getItem('tntt_auth_token');
-    if (savedToken) {
-      handleLoginSuccess(savedToken);
+    // Dọn dữ liệu đăng nhập của phiên bản cũ (không còn được backend chấp nhận)
+    localStorage.removeItem('tntt_auth_token');
+    localStorage.removeItem('tntt_user_email');
+    if (session.get()) {
+      startSession(() => api.getInitialAppData());
     }
 
     // 3. Background fetch available years for the layout dropdown
@@ -85,7 +79,7 @@ const App: React.FC = () => {
         localStorage.setItem('tntt_available_years', JSON.stringify(Object.keys(years)));
         // If current year is not set or not in list, set it to the latest
         const current = localStorage.getItem('tntt_academic_year');
-        if (!current || !years[current]) {
+        if (!current || !(current in years)) {
           const latestYear = Object.keys(years).sort().pop();
           if (latestYear) localStorage.setItem('tntt_academic_year', latestYear);
         }
@@ -93,58 +87,59 @@ const App: React.FC = () => {
     }).catch(e => console.error("Could not fetch academic years", e));
   }, []);
 
-  const handleLoginSuccess = async (credential: string) => {
+  const startSession = async (loadAppData: () => Promise<any>) => {
     setLoading(true);
     try {
-      const payload = parseJwt(credential);
-      if (payload && payload.email) {
-        setUserEmail(payload.email);
-        setIsAuthenticated(true);
-        localStorage.setItem('tntt_auth_token', credential);
+      // Optimized: Fetch all necessary startup data in one single request
+      const initialData = await loadAppData();
+      const role = (initialData.role || 'GUEST').toUpperCase();
+      setUserEmail(initialData.email);
+      setUserRole(role);
+      setAssignedClasses(initialData.assignedClasses || '');
+      setIsAuthenticated(true);
 
-        // CRITICAL: Save email specifically for GAS API calls
-        localStorage.setItem('tntt_user_email', payload.email);
-
-        // Optimized: Fetch all necessary startup data in one single request
-        const initialData = await api.getInitialAppData();
-        const role = (initialData.role || 'GUEST').toUpperCase();
-        setUserRole(role);
-        setAssignedClasses(initialData.assignedClasses || '');
-        console.log("Initial App Data loaded. Role:", role, "Classes:", initialData.assignedClasses);
-
-        // Finalize login flow
-        setIsDashboardActive(true);
-        setIsLoginVisible(false); // Close login modal if open
-
-        // Tab redirection logic
-        if (role === 'GUEST') {
-          setActiveTab('search');
-        } else {
-          setActiveTab('hub');
-        }
-      } else {
-        toast.error('Không thể xác thực thông tin đăng nhập.');
-      }
-    } catch (e) {
+      // Finalize login flow
+      setIsDashboardActive(true);
+      setIsLoginVisible(false); // Close login modal if open
+      setActiveTab(role === 'GUEST' ? 'search' : 'hub');
+    } catch (e: any) {
       console.error("Login processing error", e);
+      toast.error(e.message || 'Đăng nhập thất bại');
     } finally {
       setLoading(false);
     }
   };
 
+  const handleLoginSuccess = (credential: string) => startSession(async () => {
+    const data = await api.login(credential);
+    session.set(data.sessionToken);
+    return data;
+  });
+
   const handleLogout = () => {
-    localStorage.removeItem('tntt_auth_token');
-    localStorage.removeItem('tntt_user_email');
+    session.clear();
     setIsAuthenticated(false);
     setIsDashboardActive(false); // Exit dashboard
     setUserEmail('');
     setUserRole('GUEST');
+    setAssignedClasses('');
+    setSearchResultId(null);
 
     // Reset Google Sign-In state if needed
     if (window.google) {
       window.google.accounts.id.disableAutoSelect();
     }
   };
+
+  // Phiên hết hạn giữa chừng: đưa về màn hình đăng nhập
+  useEffect(() => {
+    const onExpired = () => {
+      handleLogout();
+      setIsLoginVisible(true);
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }, []);
 
   // RENDER: Guest Profile View (No Login Required)
   if (guestProfileId) {
@@ -154,6 +149,11 @@ const App: React.FC = () => {
   // RENDER: Guest Search View
   if (isSearchMode) {
     return <StudentSearch />;
+  }
+
+  // RENDER: Loading
+  if (loading) {
+    return <LoadingScreen />;
   }
 
   // RENDER: Login Screen Overlay
@@ -181,11 +181,6 @@ const App: React.FC = () => {
         onGoToDashboard={() => setIsDashboardActive(true)}
       />
     );
-  }
-
-  // RENDER: Loading
-  if (loading) {
-    return <div className="h-screen flex items-center justify-center text-gray-500">Đang tải dữ liệu...</div>;
   }
 
   const renderContent = () => {
@@ -240,10 +235,17 @@ const App: React.FC = () => {
       userEmail={userEmail}
       onLogout={handleLogout}
     >
-      <Toaster position="top-right" toastOptions={{ duration: 3000, style: { background: '#333', color: '#fff', fontWeight: 'bold' } }} />
-      {renderContent()}
+      <Suspense fallback={<LoadingScreen />}>{renderContent()}</Suspense>
     </Layout>
   );
 };
+
+// Toaster đặt ngoài cùng để thông báo lỗi hiện được cả ở trang chủ và trang đăng nhập
+const App: React.FC = () => (
+  <>
+    <Toaster position="top-right" toastOptions={{ duration: 3000, style: { background: '#333', color: '#fff', fontWeight: 'bold' } }} />
+    <AppContent />
+  </>
+);
 
 export default App;

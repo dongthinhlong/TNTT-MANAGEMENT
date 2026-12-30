@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../services/gasApi';
+import { canAccessClass } from '../utils/permissions';
+import { toast } from 'react-hot-toast';
 import { Student } from '../types';
 import { Save, X, ChevronLeft, ChevronRight, AlertCircle, CheckCircle2, Loader2, Sparkles, Filter } from 'lucide-react';
 import { SCORE_TYPES } from '../constants';
@@ -53,40 +55,9 @@ const GradeInput: React.FC<GradeInputProps> = ({ userRole, assignedClasses = '' 
     };
 
     const filteredStudents = students.filter(s => {
-        // Permission check
-        let hasPermission = false;
-
-        // Normalize: strip "LỚP ", "KHỐI ", non-alphanumeric, and whitespace
-        const normalize = (s: string) => (s || "").toString().trim().toUpperCase().replace(/^(LỚP|KHỐI)\s+/i, '').replace(/[^A-Z0-9]/g, '');
-
-        // Check for high-level permissions first (case insensitive)
-        const rawAssigned = (assignedClasses || "").toString().trim().toUpperCase();
-
-        if (userRole === 'ADMIN' || rawAssigned === 'ALL' || rawAssigned === 'ADMIN' || rawAssigned === 'TOTAL') {
-            hasPermission = true;
-        } else if (userRole === 'TEACHER') {
-            // STRICT: Must have assigned classes to see anything
-            if (!rawAssigned) {
-                hasPermission = false;
-            } else {
-                const allowed = rawAssigned.split(',').map(normalize).filter(Boolean);
-                const studentLop = normalize(s.lop);
-                hasPermission = allowed.includes(studentLop);
-            }
-        } else {
-            hasPermission = false;
-        }
-
-        if (!hasPermission) return false;
+        if (!canAccessClass(userRole, assignedClasses, s.lop)) return false;
 
         return filterClass === 'ALL' || s.lop === filterClass;
-    });
-
-    console.log("GradeInput Filter Stats:", {
-        totalStudents: students.length,
-        filteredCount: filteredStudents.length,
-        userRole,
-        assignedClasses
     });
 
     const totalPages = Math.ceil(filteredStudents.length / itemsPerPage);
@@ -97,12 +68,19 @@ const GradeInput: React.FC<GradeInputProps> = ({ userRole, assignedClasses = '' 
             const ids = paginatedStudents.map(s => s.id);
             api.getMultipleStudentScores(ids).then(data => {
                 setGrades(prev => ({ ...prev, ...data }));
-            });
+            }).catch(e => toast.error('Không tải được điểm: ' + e.message));
         }
     }, [currentPage, filterClass, students]);
 
     const handleInputChange = (studentId: string, type: string, value: string) => {
         const key = `${studentId}_${type}`;
+
+        // Từ chối ngay giá trị sai, nếu không ô sẽ hiện điểm chưa từng được lưu
+        const numValue = parseFloat(value);
+        if (value !== '' && !(numValue >= 0 && numValue <= 10)) {
+            toast.error('Điểm phải từ 0 đến 10', { id: 'invalid-score' });
+            return;
+        }
 
         // 1. Update visual state in 'grades' immediately
         setGrades(prev => {
@@ -121,20 +99,7 @@ const GradeInput: React.FC<GradeInputProps> = ({ userRole, assignedClasses = '' 
         });
 
         // 2. Manage 'pendingChanges' for batch saving
-        if (value === '') {
-            setPendingChanges(prev => ({ ...prev, [key]: -1 }));
-        } else {
-            const numValue = parseFloat(value);
-            if (!isNaN(numValue) && numValue >= 0 && numValue <= 10) {
-                setPendingChanges(prev => ({ ...prev, [key]: numValue }));
-            } else {
-                setPendingChanges(prev => {
-                    const next = { ...prev };
-                    delete next[key];
-                    return next;
-                });
-            }
-        }
+        setPendingChanges(prev => ({ ...prev, [key]: value === '' ? -1 : numValue }));
     };
 
     const handleBatchSave = async () => {
@@ -145,7 +110,9 @@ const GradeInput: React.FC<GradeInputProps> = ({ userRole, assignedClasses = '' 
 
         setIsSaving(true);
         const scoresToSave = Object.entries(pendingChanges).map(([key, score]) => {
-            const [id, type] = key.split('_');
+            const split = key.lastIndexOf('_'); // mã học sinh có thể chứa dấu gạch dưới
+            const id = key.slice(0, split);
+            const type = key.slice(split + 1);
             // Sending explicit NULL to signal Google Sheets to CLEAR the cell
             return { id, type, score: score === -1 ? null : score };
         });
@@ -440,9 +407,9 @@ const GradeInput: React.FC<GradeInputProps> = ({ userRole, assignedClasses = '' 
                     </div>
 
                     <button
-                        disabled={currentPage === totalPages}
+                        disabled={currentPage >= totalPages}
                         onClick={() => setCurrentPage(c => c + 1)}
-                        className={`p-3 rounded-2xl border transition-all shadow-sm ${currentPage === totalPages ? 'bg-slate-50 text-slate-300 border-slate-100 cursor-not-allowed' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300 active:scale-90'}`}
+                        className={`p-3 rounded-2xl border transition-all shadow-sm ${currentPage >= totalPages ? 'bg-slate-50 text-slate-300 border-slate-100 cursor-not-allowed' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300 active:scale-90'}`}
                     >
                         <ChevronRight className="h-5 w-5" />
                     </button>

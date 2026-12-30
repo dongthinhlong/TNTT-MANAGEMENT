@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../services/gasApi';
+import { canAccessClass } from '../utils/permissions';
 import { Download, FileSpreadsheet, Layers, Share2, Loader2, Sparkles, AlertCircle } from 'lucide-react';
 
 interface ExportProps {
@@ -15,12 +16,7 @@ const Export: React.FC<ExportProps> = ({ userRole = 'GUEST', assignedClasses = '
 
     useEffect(() => {
         api.getExportableClasses().then(data => {
-            if (userRole === 'TEACHER') {
-                const allowed = assignedClasses.split(',').map(c => c.trim());
-                setClasses(data.filter(c => allowed.includes(c)));
-            } else {
-                setClasses(data);
-            }
+            setClasses(data.filter(c => canAccessClass(userRole, assignedClasses, c)));
         }).catch(console.error);
     }, [userRole, assignedClasses]);
 

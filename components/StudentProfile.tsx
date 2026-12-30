@@ -6,7 +6,7 @@ import {
     GraduationCap, Smartphone, CalendarDays, CheckCircle
 } from "lucide-react";
 import { api } from "../services/gasApi";
-import { Student } from "../types";
+import { formatDate } from "../utils/dateUtils";
 import { getDefaultAcademicYear } from "../constants";
 
 interface StudentProfileProps {
@@ -63,78 +63,13 @@ const StudentProfile: React.FC<StudentProfileProps> = ({
         };
     };
 
-    const formatDateVal = (d: any) => {
-        if (!d) return '---';
-        try {
-            const date = new Date(d);
-            if (isNaN(date.getTime())) return d;
-            return date.toLocaleDateString('vi-VN');
-        } catch { return d; }
-    };
-
-    useEffect(() => {
-        // Only fetch if we are in Guest View (or don't have data) AND have an ID
-        if (!data && studentId) {
-            setLoading(true);
-
-            const fetchData = async () => {
-                try {
-                    // 1. Fetch Student Info
-                    // We switch to getAllStudentsWithPermission to ensure we get the correct column structure
-                    // matches the StudentList component. findStudentById seems to return a different schema.
-                    const allStudents = await api.getAllStudentsWithPermission();
-
-                    // Find the specific student info from the full list
-                    // We assume row[0] is always the ID based on mapRowToStudent logic
-                    let rawStudent = null;
-                    if (Array.isArray(allStudents)) {
-                        rawStudent = allStudents.find((r: any) => Array.isArray(r) ? r[0] === studentId : r.id === studentId);
-                    }
-
-                    if (rawStudent) {
-                        const studentObj = mapRowToStudent(rawStudent);
-
-                        // Fetch Scores only if NOT in simple QR mode (to save bandwidth)
-                        let scoresData = null;
-                        if (!simpleQrMode) {
-                            try {
-                                scoresData = await api.getStudentScores(studentId);
-                            } catch (scoreErr) {
-                                console.warn("Could not fetch scores for guest", scoreErr);
-                            }
-                        }
-
-                        setData({
-                            ...studentObj,
-                            name: studentObj.tenThanh ? `${studentObj.tenThanh} ${studentObj.hoDem} ${studentObj.ten}` : `${studentObj.hoDem} ${studentObj.ten}`,
-                            class: studentObj.lop,
-                            dob: formatDateVal(studentObj.ngaySinh),
-                            ngayRuaToi: studentObj.ngayRuaToi,
-                            averageScore: scoresData?.average || 0,
-                            rank: scoresData?.rank || "Chưa có",
-                            scores: scoresData?.scores || {}
-                        });
-                    } else {
-                        setError("Không tìm thấy học sinh với ID này trong danh sách lớp.");
-                    }
-                } catch (err) {
-                    console.error(err);
-                    setError("Lỗi tải dữ liệu danh sách học sinh.");
-                } finally {
-                    setLoading(false);
-                }
-            };
-
-            fetchData();
-        }
-    }, [studentId, data, simpleQrMode]);
-
     // ⚡ Fetch dữ liệu khi studentId hoặc selectedYear thay đổi
     useEffect(() => {
-        if (!studentId) return;
+        if (!studentId || initialData) return;
 
         const fetchAll = async () => {
             setLoading(true);
+            setError('');
             try {
                 localStorage.setItem('tntt_academic_year', selectedYear);
                 
@@ -152,7 +87,7 @@ const StudentProfile: React.FC<StudentProfileProps> = ({
                         ...studentObj,
                         name: studentObj.tenThanh ? `${studentObj.tenThanh} ${studentObj.hoDem} ${studentObj.ten}` : `${studentObj.hoDem} ${studentObj.ten}`,
                         class: studentObj.lop,
-                        dob: formatDateVal(studentObj.ngaySinh),
+                        dob: formatDate(studentObj.ngaySinh) || '---',
                         ngayRuaToi: studentObj.ngayRuaToi,
                         averageScore: profile.scores?.average || 0,
                         rank: profile.scores?.rank || "Chưa có",
@@ -235,7 +170,7 @@ const StudentProfile: React.FC<StudentProfileProps> = ({
     // QR URL: The public link to access this card
     // Assuming the app is deployed at a domain, we use window.location.origin
     // Format: /?view=profile&id=...
-    const qrUrl = `${window.location.protocol}//${window.location.host}/?view=profile&id=${sId}`;
+    const qrUrl = `${window.location.protocol}//${window.location.host}/?view=profile&id=${encodeURIComponent(sId)}`;
 
     return (
         <div className={`
@@ -399,7 +334,7 @@ const StudentProfile: React.FC<StudentProfileProps> = ({
                                     <Sparkles className="h-4 w-4 text-blue-500 mt-0.5 shrink-0" />
                                     <div className="flex-1">
                                         <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Ngày Rửa Tội</p>
-                                        <p className="text-sm font-bold text-slate-700">{data?.ngayRuaToi ? new Date(data.ngayRuaToi).toLocaleDateString('vi-VN') : '---'}</p>
+                                        <p className="text-sm font-bold text-slate-700">{formatDate(data?.ngayRuaToi) || '---'}</p>
                                     </div>
                                 </div>
 

@@ -8,6 +8,7 @@ import {
   Users, ChevronRight, ChevronLeft, CheckSquare, Square, Loader, X, Upload, ImageIcon
 } from 'lucide-react';
 import { api } from '../services/gasApi';
+import { canAccessClass } from '../utils/permissions';
 import { getDefaultAcademicYear } from '../constants';
 
 interface Student {
@@ -262,15 +263,8 @@ const BadgePrinter: React.FC<BadgePrinterProps> = ({ userRole, assignedClasses =
     load();
   }, []);
 
-  const normalize = (s: string) =>
-    (s || '').trim().toUpperCase().replace(/^(LỚP|KHỐI)\s+/i, '').replace(/[^A-Z0-9]/g, '');
-
   const filtered = students.filter(s => {
-    const rawAssigned = (assignedClasses || '').toUpperCase().trim();
-    let ok = userRole === 'ADMIN' || ['ALL', 'ADMIN', 'TOTAL'].includes(rawAssigned);
-    if (!ok && userRole === 'TEACHER' && rawAssigned)
-      ok = rawAssigned.split(',').map(normalize).includes(normalize(s.lop));
-    if (!ok) return false;
+    if (!canAccessClass(userRole, assignedClasses, s.lop)) return false;
     if (filterClass !== 'ALL' && s.lop !== filterClass) return false;
     const name = fullName(s).toLowerCase();
     return !search || name.includes(search.toLowerCase()) || s.id.toLowerCase().includes(search.toLowerCase());

@@ -81,11 +81,11 @@ const AdminNotifications: React.FC = () => {
                                 <div>
                                     <div className="flex items-center gap-2 flex-wrap">
                                         <h4 className="font-bold text-slate-800">{note.email}</h4>
-                                        <span className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase ${note.subject?.includes('YÊU CẦU CẤP QUYỀN') ? 'bg-amber-50 text-amber-600' : 'bg-blue-50 text-blue-600'}`}>
-                                            {note.subject?.includes('YÊU CẦU CẤP QUYỀN') ? 'Yêu cầu cấp quyền' : 'Hỗ trợ / Góp ý'}
+                                        <span className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase ${note.subject?.includes('CẦU CẤP QUYỀN') ? 'bg-amber-50 text-amber-600' : 'bg-blue-50 text-blue-600'}`}>
+                                            {note.subject?.includes('CẦU CẤP QUYỀN') ? 'Yêu cầu cấp quyền' : 'Hỗ trợ / Góp ý'}
                                         </span>
                                     </div>
-                                    {note.subject && !note.subject?.includes('YÊU CẦU CẤP QUYỀN') && (
+                                    {note.subject && !note.subject?.includes('CẦU CẤP QUYỀN') && (
                                         <p className="text-slate-500 text-xs font-bold mt-2">Tiêu đề: {note.subject}</p>
                                     )}
                                     <p className="text-slate-600 text-sm mt-1 whitespace-pre-wrap bg-slate-50 p-3 rounded-xl border border-slate-100 italic">

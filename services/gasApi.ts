@@ -7,14 +7,24 @@ import { getDefaultAcademicYear } from '../constants';
 // Link GAS Hoạt động (Ưu tiên từ biến môi trường, fallback về URL mặc định)
 const GAS_API_URL = import.meta.env.VITE_GAS_API_URL || 'YOUR_GOOGLE_APPS_SCRIPT_URL_HERE';
 
+const SESSION_KEY = 'tntt_session_token';
+
+/** Phiên đăng nhập do backend cấp. Backend chỉ tin token này, không tin email client gửi lên. */
+export const session = {
+  get: () => localStorage.getItem(SESSION_KEY) || '',
+  set: (token: string) => localStorage.setItem(SESSION_KEY, token),
+  clear: () => localStorage.removeItem(SESSION_KEY),
+};
+
+/** Phát trên window khi backend báo phiên đã hết hạn. */
+export const SESSION_EXPIRED_EVENT = 'tntt-session-expired';
+
 async function callGasApi<T>(functionName: string, ...args: any[]): Promise<T> {
   // Ensure URL is configured
   if (GAS_API_URL === 'YOUR_GOOGLE_APPS_SCRIPT_URL_HERE') {
     throw new Error("API URL is not configured. Please set VITE_GAS_API_URL in .env or update services/gasApi.ts");
   }
 
-  // Retrieve the logged-in email to emulate session for GAS "Execute as Me" deployments
-  const userEmail = localStorage.getItem('tntt_user_email') || '';
   // Năm Học hiện tại (động dựa trên thời gian thực)
   const academicYear = localStorage.getItem('tntt_academic_year') || getDefaultAcademicYear();
 
@@ -25,7 +35,7 @@ async function callGasApi<T>(functionName: string, ...args: any[]): Promise<T> {
       body: JSON.stringify({
         functionName,
         args,
-        userEmail,
+        sessionToken: session.get(),
         academicYear // Gửi năm học lên backend
       }),
     });
@@ -48,6 +58,11 @@ async function callGasApi<T>(functionName: string, ...args: any[]): Promise<T> {
       throw new Error("Phản hồi từ Server không hợp lệ (Không phải định dạng JSON). Đang trích xuất Excel...");
     }
 
+    if (json && json.error === 'SESSION_EXPIRED') {
+      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+      throw new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+    }
+
     if (json && json.error) {
       throw new Error(`Máy chủ báo lỗi: ${json.error}`);
     }
@@ -61,6 +76,7 @@ async function callGasApi<T>(functionName: string, ...args: any[]): Promise<T> {
 }
 
 export const api = {
+  login: (googleIdToken: string) => callGasApi<any>('login', googleIdToken),
   getRole: () => callGasApi<string>('getRole'),
   getCurrentUserEmail: () => callGasApi<string>('getCurrentUserEmail'),
   getInitialAppData: () => callGasApi<any>('getInitialAppData'),
@@ -75,7 +91,6 @@ export const api = {
   addStudent: (data: any) => callGasApi<ApiResponse<any>>('addStudent', data),
   updateStudent: (id: string, data: any) => callGasApi<ApiResponse<any>>('updateStudent', id, data),
   deleteStudent: (id: string) => callGasApi<ApiResponse<any>>('deleteStudent', id),
-  generateMissingUniqueIDs: () => callGasApi<ApiResponse<any>>('generateMissingUniqueIDs'),
   getAllUsers: () => callGasApi<any[]>('getAllUsers'),
   findUserByEmail: (email: string) => callGasApi<any>('findUserByEmail', email),
   addUser: (user: any) => callGasApi<ApiResponse<any>>('addUser', user),
@@ -88,6 +103,7 @@ export const api = {
   exportStudentList: (type: string, className?: string) => callGasApi<ApiResponse<any>>('exportStudentList', type, className),
   exportGradesList: (type: string, className?: string) => callGasApi<ApiResponse<any>>('exportGradesList', type, className),
   exportAttendanceReport: (startDate?: string, endDate?: string) => callGasApi<ApiResponse<any>>('exportAttendanceReport', startDate, endDate),
+  getAttendanceRoster: () => callGasApi<any[][]>('getAttendanceRoster'),
   getAttendanceReport: (startDate?: string, endDate?: string) => callGasApi<any[][]>('getAttendanceReport', startDate, endDate),
   getTodayScannedIds: () => callGasApi<string[]>('getTodayScannedIds'),
   recordAttendance: (studentId: string) => callGasApi<any>('recordAttendance', studentId),
